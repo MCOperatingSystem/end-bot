@@ -61,8 +61,8 @@ import net.minecraft.world.phys.Vec3;
  * elytra and rockets. When an item frame holding an elytra comes into view (End ships) it
  * glides down onto the deck right above it, digs down into the room, punches the elytra out of
  * the frame and picks it up, kills shulkers it can reach for their shells, crafts shulker boxes
- * (logs make the chests, the crafting table and a wooden pickaxe and sword), packs the elytras
- * in, puts full boxes in an ender chest if it has one, eats when hungry, swaps to a fresh
+ * (logs make the chests and the crafting table; the player brings the sword and pickaxe), packs
+ * the elytras in, puts full boxes in an ender chest if it has one, eats when hungry, swaps to a fresh
  * elytra when the worn one wears out, then flies back to where it left its lane.
  *
  * <p>Everything in the air happens every tick in {@link #plan()}; everything on the ground is a
@@ -136,9 +136,12 @@ final class Bot {
 		climbing = false;
 		recovering = false;
 		running = true;
+		if (Inv.freeSlots(p) < 3) {
+			Compat.chat(p, "Tip: keep a few inventory slots empty for the elytras and shulker shells I find. I'll stop when there's no room left.");
+		}
 		if (p.onGround()) {
-			// make the pickaxe and sword before flying off
-			script.add(say("crafting tools"));
+			// shulker boxes from shells it already has, full boxes into the ender chest
+			script.add(say("getting ready"));
 			script.add(later(this::workshop));
 		}
 		Compat.chat(p, "Started. " + prog.shipsLooted + " elytra frames looted so far in this world. Press the End Bot key or /endbot stop to stop.");
@@ -1053,8 +1056,9 @@ final class Bot {
 
 		s.add(once(this::dropJunk));
 		s.add(later(this::deposit));
-		boolean pick = Inv.count(p, Inv.PICKAXE) == 0;
-		boolean sword = Inv.count(p, Inv.SWORD) == 0;
+		// only chests (and a crafting table to make them) get crafted: the player brings the sword and pickaxe
+		boolean pick = false;
+		boolean sword = false;
 		int boxes = Inv.count(p, Inv.SHELL) / 2;
 		int chests = Math.max(0, boxes - Inv.count(p, Inv.CHEST));
 		boolean table = Inv.count(p, Inv.TABLE) == 0;
@@ -1314,14 +1318,8 @@ final class Bot {
 		LocalPlayer p = mc.player;
 		int full = 0;
 		for (int i = 0; i < 36; i++) if (Inv.boxHasElytra(p.getInventory().getItem(i)) && Inv.boxUsed(p.getInventory().getItem(i)) >= 27) full++;
-		if (Inv.freeSlots(p) >= 4 || full == 0) {
-			if (Inv.freeSlots(p) < 2) stopWhenLanded = "my inventory is full. Empty it (or give me an ender chest) and start me again.";
-			return List.of();
-		}
-		if (Inv.find(p, Inv.ENDER_CHEST) < 0) {
-			if (Inv.freeSlots(p) < 2) stopWhenLanded = "my inventory is full of elytra boxes. Give me an ender chest (or empty me) and start me again.";
-			return List.of();
-		}
+		// a full inventory only stops the bot when an elytra can't be picked up (see queueLoot)
+		if (Inv.freeSlots(p) >= 4 || full == 0 || Inv.find(p, Inv.ENDER_CHEST) < 0) return List.of();
 		final boolean pickUp = Inv.find(p, SILK_PICK) >= 0; // without silk touch it would only drop obsidian
 		List<Step> s = new ArrayList<>();
 		s.add(say("putting full shulker boxes in the ender chest"));
