@@ -1,0 +1,62 @@
+# Every merge to main publishes a release by itself: one jar per Minecraft version
+# (NAME-VERSION+MINECRAFT-fabric.jar) and builds.json, which the MC OS launcher reads to
+# install the jar for an instance's Minecraft version. The version is mod_version from
+# gradle.properties, or, once that one is out, the newest release with its last number
+# raised (1.1.0 -> 1.1.1).
+name: release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+# Maven Central answers 429 when many builds hit it at once; retry with backoff instead of failing
+env:
+  GRADLE_OPTS: >-
+    -Dorg.gradle.internal.repository.max.retries=10
+    -Dorg.gradle.internal.repository.initial.backoff=3000
+    -Dorg.gradle.internal.http.connectionTimeout=120000
+    -Dorg.gradle.internal.http.socketTimeout=120000
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: pick the version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(grep '^mod_version=' gradle.properties | cut -d= -f2)
+          if ! gh release view "v$base" >/dev/null 2>&1; then
+            version=$base
+          else
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' |
+                     grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1)
+            version=${latest%.*}.$(( ${latest##*.} + 1 ))
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version: $version"
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: build every version
+        run: chmod +x ./gradlew && ./gradlew build --no-parallel -Pmod_version="${{ steps.v.outputs.version }}"
+      - name: collect the jars and builds.json
+        run: python3 scripts/collect_release.py "${{ steps.v.outputs.version }}" P7dR8mSH
+      - name: create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ steps.v.outputs.version }}" release/* \
+            --target "$GITHUB_SHA" \
+            --title "End Bot ${{ steps.v.outputs.version }} (Minecraft 1.21.11 to 26.4)" \
+            --notes-file .github/release/notes.md

@@ -1,0 +1,26 @@
+{
+	"schemaVersion": 1,
+	"id": "endbot",
+	"version": "${version}",
+	"name": "End Bot",
+	"description": "Flies through the End with an elytra and firework rockets, lane by lane out to the world border, takes the elytra from every End ship it finds and packs them into shulker boxes.",
+	"authors": ["Kinggregv2"],
+	"contact": {
+		"sources": "https://github.com/MCOperatingSystem/end-bot"
+	},
+	"license": "GPL-3.0-or-later",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["net.kinggregv.endbot.client.EndBotClient"],
+		"modmenu": ["net.kinggregv.endbot.client.compat.ModMenuIntegration"]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "${minecraft}",
+		"java": ">=${java}",
+		"fabric-api": "*"
+	},
+	"suggests": {
+		"modmenu": "*"
+	}
+}
