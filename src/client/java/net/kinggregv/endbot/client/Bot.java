@@ -83,6 +83,7 @@ final class Bot {
 	private int airTicks;
 	private int groundTicks;
 	private int verticalHold;
+	private int exitTries; // walk-outs to open sky since the last flight
 	private boolean boostAfterTakeoff;
 
 	// ground steps
@@ -605,6 +606,7 @@ final class Bot {
 			return;
 		}
 		airTicks = 0;
+		exitTries = 0;
 		Vec3 pos = p.position();
 		float yaw = yawTo(pos, goal);
 		double speed = p.getDeltaMovement().length();
@@ -689,6 +691,16 @@ final class Bot {
 
 	private void takeOff(Vec3 goal) {
 		LocalPlayer p = mc.player;
+		if (p.onGround() && groundTicks > 4 && !skyOver(p)) {
+			// under a roof (inside a ship): walk out to open sky first, dig a way up if there's no way out
+			if (++exitTries > 4) {
+				stop("I'm stuck under a roof and can't get out to open sky. Move me outside and start me again.");
+				return;
+			}
+			script.add(say("walking out to open sky"));
+			script.add(walkOut());
+			return;
+		}
 		boolean inHole = roofed(p);
 		float yaw = yawTo(p.position(), goal);
 		if (p.onGround()) {
@@ -705,6 +717,173 @@ final class Bot {
 			boostAfterTakeoff = true;
 			verticalHold = 14; // straight up first: nothing to hit, whatever is around
 		}
+	}
+
+	/** True if nothing is above any block the player stands in, all the way up. */
+	private boolean skyOver(LocalPlayer p) {
+		AABB b = p.getBoundingBox();
+		int y = Mth.floor(b.minY);
+		for (int x = Mth.floor(b.minX); x <= Mth.floor(b.maxX - 1e-4); x++) {
+			for (int z = Mth.floor(b.minZ); z <= Mth.floor(b.maxZ - 1e-4); z++) {
+				if (!sky(new BlockPos(x, y, z))) return false;
+			}
+		}
+		return true;
+	}
+
+	private boolean sky(BlockPos feet) {
+		return mc.level.getHeight(Heightmap.Types.MOTION_BLOCKING, feet.getX(), feet.getZ()) <= feet.getY();
+	}
+
+	private boolean standable(BlockPos feet) {
+		BlockPos below = feet.below();
+		return passable(feet) && passable(feet.above())
+				&& !mc.level.getBlockState(below).getCollisionShape(mc.level, below).isEmpty();
+	}
+
+	/** Shortest walk (steps up 1, drops up to 3) to a spot with open sky, or null if there's none nearby. */
+	private List<BlockPos> pathToSky(BlockPos start) {
+		Map<BlockPos, BlockPos> from = new HashMap<>();
+		Deque<BlockPos> open = new ArrayDeque<>();
+		from.put(start, start);
+		open.add(start);
+		while (!open.isEmpty() && from.size() < 30000) {
+			BlockPos c = open.poll();
+			if (c != start && sky(c)) {
+				List<BlockPos> path = new ArrayList<>();
+				for (BlockPos at = c; at != start; at = from.get(at)) path.add(0, at);
+				return path;
+			}
+			for (Direction d : Direction.Plane.HORIZONTAL) {
+				for (int dy : new int[] {0, 1, -1, -2, -3}) {
+					BlockPos n = c.relative(d).above(dy);
+					if (from.containsKey(n)) continue;
+					if (Math.abs(n.getX() - start.getX()) > 48 || Math.abs(n.getZ() - start.getZ()) > 48 || Math.abs(n.getY() - start.getY()) > 24) continue;
+					if (!standable(n)) continue;
+					if (dy == 1 && !passable(c.above(2))) continue; // room to jump
+					boolean clear = true;
+					for (int k = 0; k > dy && clear; k--) clear = passable(c.relative(d).above(k + 1)) && passable(c.relative(d).above(k)); // room to drop
+					if (!clear) continue;
+					from.put(n, c);
+					open.add(n);
+					if (dy == 0 || dy == 1) break; // don't also drop from a spot we can walk onto
+				}
+			}
+		}
+		return null;
+	}
+
+	/** Walks out of a ship (or any roofed place) to open sky, digging a staircase up if there's no way out. */
+	private Step walkOut() {
+		List<BlockPos>[] path = new List[1];
+		int[] i = {0}, stuck = {0}, replans = {0};
+		Direction[] dig = {null};
+		return new Timed("walking out", 2400) {
+			@Override
+			boolean run() {
+				LocalPlayer p = mc.player;
+				if (path[0] == null && dig[0] == null) {
+					path[0] = pathToSky(p.blockPosition());
+					i[0] = 0;
+					if (path[0] == null) {
+						dig[0] = digDirection(p.blockPosition());
+						status = "no way out, digging up to open sky";
+					}
+				}
+				if (dig[0] != null) return digUp(p, dig);
+				if (i[0] >= path[0].size()) {
+					releaseKeys();
+					return true;
+				}
+				BlockPos cell = path[0].get(i[0]);
+				Vec3 c = Vec3.atBottomCenterOf(cell);
+				boolean last = i[0] == path[0].size() - 1;
+				double dh = horizontal(p.position(), c);
+				if (dh < (last ? 0.15 : 0.35) && Math.abs(p.getY() - cell.getY()) < 0.6 && p.onGround()) {
+					i[0]++;
+					stuck[0] = 0;
+					return false;
+				}
+				if (++stuck[0] > 80) {
+					// knocked off the path: plan again from here
+					stuck[0] = 0;
+					path[0] = null;
+					if (++replans[0] > 4) {
+						releaseKeys();
+						return true;
+					}
+					return false;
+				}
+				if (last && dh < 0.6) {
+					mc.options.keyUp.setDown(false);
+					Vec3 v = p.getDeltaMovement();
+					p.setDeltaMovement((c.x - p.getX()) * 0.35, v.y, (c.z - p.getZ()) * 0.35);
+					return false;
+				}
+				look(p, yawTo(p.position(), c), 15);
+				mc.options.keyUp.setDown(true);
+				if (p.onGround() && (cell.getY() > p.getBlockY() || p.horizontalCollision)) p.jumpFromGround();
+				return false;
+			}
+		};
+	}
+
+	/** The side where the roof ends soonest (a staircase that way reaches the sky first). */
+	private Direction digDirection(BlockPos feet) {
+		Direction best = Direction.NORTH;
+		int bestK = Integer.MAX_VALUE;
+		for (Direction d : Direction.Plane.HORIZONTAL) {
+			for (int k = 1; k < 40 && k < bestK; k++) {
+				BlockPos col = feet.relative(d, k).above(k);
+				if (mc.level.getBlockState(col).getDestroySpeed(mc.level, col) < 0) break;
+				if (sky(col)) {
+					bestK = k;
+					best = d;
+					break;
+				}
+			}
+		}
+		return best;
+	}
+
+	/** One tick of digging a staircase up: clear head room and the next step, then climb onto it. */
+	private boolean digUp(LocalPlayer p, Direction[] dir) {
+		if (!p.onGround()) return false;
+		BlockPos feet = p.blockPosition();
+		if (sky(feet)) {
+			// out: stand in the middle of this block so nothing overhead is in the way
+			mc.gameMode.stopDestroyBlock();
+			releaseKeys();
+			Vec3 c = Vec3.atBottomCenterOf(feet);
+			Vec3 v = p.getDeltaMovement();
+			p.setDeltaMovement((c.x - p.getX()) * 0.35, v.y, (c.z - p.getZ()) * 0.35);
+			return skyOver(p);
+		}
+		Direction d = dir[0];
+		BlockPos ahead = feet.relative(d);
+		BlockPos next;
+		if (standable(ahead)) next = ahead;
+		else if (!passable(ahead)) next = ahead.above(); // a step up onto the block ahead
+		else {
+			dir[0] = d.getClockWise(); // a hole ahead: don't fall in
+			return false;
+		}
+		for (BlockPos b : new BlockPos[] {feet.above(2), next.above(), next}) {
+			if (passable(b)) continue;
+			if (mc.level.getBlockState(b).getDestroySpeed(mc.level, b) < 0) {
+				dir[0] = d.getClockWise(); // bedrock or similar: turn
+				return false;
+			}
+			mc.options.keyUp.setDown(false);
+			if (!Inv.hold(mc, Inv.PICKAXE, TOOL_HOTBAR)) Inv.holdHarmless(mc);
+			lookAt(p, Vec3.atCenterOf(b));
+			mc.gameMode.continueDestroyBlock(b, d.getOpposite());
+			Compat.swing(p);
+			return false;
+		}
+		walkToward(p, Vec3.atBottomCenterOf(next));
+		if (next.getY() > feet.getY()) p.jumpFromGround();
+		return false;
 	}
 
 	/** True in a narrow hole (the shaft dug into a ship): blocks around the head on most sides. */
