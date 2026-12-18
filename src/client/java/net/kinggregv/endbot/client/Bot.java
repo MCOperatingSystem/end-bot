@@ -642,13 +642,49 @@ final class Bot {
 			if (dy > -dh * 0.15 && speed < 1.1) rocket();
 			else if (speed < 0.45 && pitch < 15) pitch = 15;
 		}
-		// something solid ahead in the next 2 seconds: pull up
-		Vec3 ahead = pos.add(p.getDeltaMovement().normalize().scale(Math.max(8, speed * 40)));
-		if (mc.level.clip(new ClipContext(pos, ahead, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS) {
-			pitch = -40;
+		float[] away = avoid(p, yaw, pos.distanceTo(goal) + 6);
+		if (away != null) {
+			yaw = away[0];
+			pitch = away[1];
 			rocket();
+			look(p, yaw, pitch, 45);
+			return;
 		}
 		look(p, yaw, pitch);
+	}
+
+	/**
+	 * Looks ahead along the way the elytra is going (2 seconds, at least 12 blocks), with lines from the
+	 * feet, the head and both sides. When something is in the way, returns the nearest clear way out
+	 * (yaw, pitch): climbing first, then turning further and further away; straight up if nothing is clear.
+	 * Null when the way ahead is clear.
+	 */
+	private float[] avoid(LocalPlayer p, float wantedYaw, double goalDistance) {
+		Vec3 v = p.getDeltaMovement();
+		// only up to just past where it's going: what's behind the goal doesn't matter
+		double range = Math.min(clamp(v.length() * 40, 12, 64), Math.max(6, goalDistance));
+		Vec3 dir = v.lengthSqr() > 0.01 ? v.normalize() : p.getViewVector(1f);
+		if (clearLine(p, dir, range)) return null;
+		float heading = v.horizontalDistance() > 0.05 ? yawTo(Vec3.ZERO, v) : wantedYaw;
+		for (float turn : new float[] {0, 25, -25, 50, -50, 80, -80, 120, -120, 180}) {
+			for (float pitch : new float[] {-30, -55}) {
+				Vec3 d = Vec3.directionFromRotation(pitch, heading + turn);
+				if (clearLine(p, d, range)) return new float[] {heading + turn, pitch};
+			}
+		}
+		return new float[] {heading, -90};
+	}
+
+	private boolean clearLine(LocalPlayer p, Vec3 dir, double range) {
+		Vec3 side = new Vec3(-dir.z, 0, dir.x);
+		if (side.lengthSqr() < 1e-4) side = new Vec3(1, 0, 0);
+		side = side.normalize().scale(0.5);
+		Vec3 base = p.position();
+		for (Vec3 from : new Vec3[] {base.add(0, 0.3, 0), base.add(0, 1.5, 0), base.add(side).add(0, 0.6, 0), base.subtract(side).add(0, 0.6, 0)}) {
+			Vec3 to = from.add(dir.scale(range));
+			if (mc.level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS) return false;
+		}
+		return true;
 	}
 
 	private void takeOff(Vec3 goal) {
@@ -667,7 +703,7 @@ final class Bot {
 		if (airTicks >= 2 && !p.isFallFlying() && p.tryToStartFallFlying()) {
 			p.connection.send(new ServerboundPlayerCommandPacket(p, ServerboundPlayerCommandPacket.Action.START_FALL_FLYING));
 			boostAfterTakeoff = true;
-			verticalHold = inHole ? 14 : 0;
+			verticalHold = 14; // straight up first: nothing to hit, whatever is around
 		}
 	}
 
