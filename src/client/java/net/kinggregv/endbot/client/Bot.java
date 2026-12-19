@@ -1567,6 +1567,9 @@ final class Bot {
 
 	private boolean keep(ItemStack s) {
 		if (EndBotClient.startItems.contains(s.getItem())) return true;
+		// never throw gear: armor, tools, weapons, shields, anything enchanted or wearable, totems
+		if (s.isDamageableItem() || s.isEnchanted() || s.has(net.minecraft.core.component.DataComponents.EQUIPPABLE)
+				|| s.is(net.minecraft.world.item.Items.TOTEM_OF_UNDYING)) return true;
 		return Inv.ELYTRA.test(s) || Inv.ROCKET.test(s) || Inv.FOOD.test(s) || Inv.LOG.test(s) || Inv.PLANKS.test(s)
 				|| Inv.STICK.test(s) || Inv.SHELL.test(s) || Inv.CHEST.test(s) || Inv.TABLE.test(s) || Inv.ENDER_CHEST.test(s)
 				|| Inv.PICKAXE.test(s) || Inv.SWORD.test(s) || Inv.BOX.test(s) || s.has(net.minecraft.core.component.DataComponents.CUSTOM_NAME);

@@ -121,6 +121,10 @@ public final class EndBotClient implements ClientModInitializer {
 				ItemStack s = mc.player.getInventory().getItem(i);
 				if (!s.isEmpty()) startItems.add(s.getItem());
 			}
+			for (net.minecraft.world.entity.EquipmentSlot e : net.minecraft.world.entity.EquipmentSlot.values()) {
+				ItemStack s = mc.player.getItemBySlot(e); // worn armor and the offhand count too
+				if (!s.isEmpty()) startItems.add(s.getItem());
+			}
 		}
 		bot.start();
 	}
