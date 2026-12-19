@@ -70,6 +70,8 @@ import net.minecraft.world.phys.Vec3;
  */
 final class Bot {
 	static final int RING_HOTBAR = 8; // rockets go here
+	/** Elytra uses (seconds of flight) kept back for finding land and sinking down onto it. */
+	static final int LAND_RESERVE = 100;
 	static final int TOOL_HOTBAR = 7; // tools and food go here
 
 	private final Minecraft mc;
@@ -256,9 +258,15 @@ final class Bot {
 
 		if (stopWhenLanded == null) {
 			int rockets = Inv.count(p, Inv.ROCKET);
-			ItemStack worn = p.getItemBySlot(EquipmentSlot.CHEST);
 			if (rockets < 12) stopWhenLanded = "out of rockets. Give me more and start me again, I'll carry on where I stopped.";
-			else if (Inv.uses(worn) < 15 && spareElytra(p) < 0) stopWhenLanded = "my elytra is almost broken and I have no other one.";
+			// an elytra loses 1 durability per second of flight; sinking down from cruise height alone takes
+			// about 30 seconds and finding land between the outer islands can take a minute or more
+			else if (flightLeft(p) < LAND_RESERVE) stopWhenLanded = "my elytra is almost broken and I have no other one. Give me another (or mend it) and start me again.";
+		}
+		boolean critical = flightLeft(p) < LAND_RESERVE / 2;
+		if (stopWhenLanded != null && target != null && critical
+				&& horizontal(p.position(), Vec3.atCenterOf(target.frame)) > 200) {
+			target = null; // too far to reach on what's left of the elytra: land first
 		}
 		if (stopWhenLanded != null && target == null) {
 			landSafely();
@@ -932,8 +940,8 @@ final class Bot {
 		BlockPos at = p.blockPosition();
 		Landing best = null;
 		double bestD = Double.MAX_VALUE;
-		for (int dx = -96; dx <= 96; dx += 4) {
-			for (int dz = -96; dz <= 96; dz += 4) {
+		for (int dx = -192; dx <= 192; dx += 4) {
+			for (int dz = -192; dz <= 192; dz += 4) {
 				int x = at.getX() + dx, z = at.getZ() + dz;
 				int y = mc.level.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
 				if (y <= mc.level.getMinY() + 5 || y > p.getY()) continue;
@@ -989,6 +997,17 @@ final class Bot {
 	}
 
 	// ---------------------------------------------------------------- elytras worn
+
+	/** Seconds of flight left on the worn elytra plus every usable loose one (they get swapped in as it wears out). */
+	private int flightLeft(LocalPlayer p) {
+		ItemStack worn = p.getItemBySlot(EquipmentSlot.CHEST);
+		int n = worn.is(net.minecraft.world.item.Items.ELYTRA) ? Inv.uses(worn) : 0;
+		for (int i = 0; i < 36; i++) {
+			ItemStack s = p.getInventory().getItem(i);
+			if (s.is(net.minecraft.world.item.Items.ELYTRA) && Inv.uses(s) > 10) n += Inv.uses(s) - 6;
+		}
+		return n;
+	}
 
 	private int spareElytra(LocalPlayer p) {
 		int best = -1;
