@@ -44,6 +44,7 @@ final class Inv {
 	static final Predicate<ItemStack> CHEST = s -> s.is(Items.CHEST);
 	static final Predicate<ItemStack> TABLE = s -> s.is(Items.CRAFTING_TABLE);
 	static final Predicate<ItemStack> ENDER_CHEST = s -> s.is(Items.ENDER_CHEST);
+	static final Predicate<ItemStack> DRAGON_HEAD = s -> s.is(Items.DRAGON_HEAD);
 	static final Predicate<ItemStack> PICKAXE = s -> s.is(ItemTags.PICKAXES);
 	static final Predicate<ItemStack> SWORD = s -> s.is(ItemTags.SWORDS);
 	static final Predicate<ItemStack> BOX = Inv::isBox;

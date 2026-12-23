@@ -1,6 +1,6 @@
 # End Bot
 
-A Fabric mod that loots the elytras of the End by itself. Give it an elytra, firework rockets, logs and food (and your own sword and pickaxe, which it uses), stand in the End and press **O**. It flies lane by lane out toward the world border, lands on every End ship it sees (it looks for item frames holding an elytra), digs into the room, takes the elytra and packs them into shulker boxes it crafts from shulker shells and your logs. Full boxes go into an ender chest if it has one.
+A Fabric mod that loots the elytras of the End by itself. Give it an elytra, firework rockets, logs and food (and your own sword and pickaxe, which it uses), stand in the End and press **O**. It flies lane by lane out toward the world border, lands on every End ship it sees (it looks for item frames holding an elytra), takes the dragon head off the bow, digs into the room, takes the elytra and packs them into shulker boxes it crafts from shulker shells and your logs. Full boxes go into an ender chest if it has one.
 
 Minecraft 1.21.11 to 26.4, client side, works in singleplayer and on servers (some servers don't allow bots: check the rules).
 

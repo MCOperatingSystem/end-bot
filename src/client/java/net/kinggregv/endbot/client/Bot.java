@@ -751,13 +751,18 @@ final class Bot {
 
 	/** Shortest walk (steps up 1, drops up to 3) to a spot with open sky, or null if there's none nearby. */
 	private List<BlockPos> pathToSky(BlockPos start) {
+		return pathTo(start, c -> c != start && sky(c));
+	}
+
+	/** Shortest walk (steps up 1, drops up to 3) from start to a cell that passes {@code goal}, or null. */
+	private List<BlockPos> pathTo(BlockPos start, Predicate<BlockPos> goal) {
 		Map<BlockPos, BlockPos> from = new HashMap<>();
 		Deque<BlockPos> open = new ArrayDeque<>();
 		from.put(start, start);
 		open.add(start);
 		while (!open.isEmpty() && from.size() < 30000) {
 			BlockPos c = open.poll();
-			if (c != start && sky(c)) {
+			if (goal.test(c)) {
 				List<BlockPos> path = new ArrayList<>();
 				for (BlockPos at = c; at != start; at = from.get(at)) path.add(0, at);
 				return path;
@@ -1106,6 +1111,7 @@ final class Bot {
 		script.add(say("on the ship, fighting shulkers"));
 		script.add(fightShulkers(400));
 		script.add(collect(Inv.SHELL, 6));
+		script.add(later(() -> dragonHead(t.frame, deck)));
 		script.add(say("walking over the elytra"));
 		script.add(walkTo(deck, 300));
 		script.add(say("digging down to the elytra"));
@@ -1131,6 +1137,297 @@ final class Bot {
 		script.add(once(() -> markDone(t, true)));
 	}
 
+	// ---------------------------------------------------------------- dragon head
+
+	/**
+	 * Takes the dragon head off the ship's bow. It hangs on the side of a block over the void, so a
+	 * block goes under it first to catch the drop, the block it hangs on is broken to make a flat walk
+	 * out to it, and the bot sneaks out (can't walk off the edge) to pick it up, then walks back to the deck.
+	 */
+	private List<Step> dragonHead(BlockPos near, BlockPos deck) {
+		List<Step> s = new ArrayList<>();
+		LocalPlayer p = mc.player;
+		BlockPos head = null;
+		for (BlockPos b : BlockPos.betweenClosed(near.offset(-24, -10, -24), near.offset(24, 10, 24))) {
+			if (mc.level.getBlockState(b).is(net.minecraft.world.level.block.Blocks.DRAGON_WALL_HEAD)) {
+				head = b.immutable();
+				break;
+			}
+		}
+		if (head == null) return s;
+		Direction out = mc.level.getBlockState(head).getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING);
+		BlockPos support = head.relative(out.getOpposite());
+		BlockPos stand = support.relative(out.getOpposite());
+		BlockPos catcher = head.below();
+		boolean ok = standable(stand) && passable(support.above()) && passable(head.above())
+				&& !passable(support.below()) && mc.level.getBlockState(support).getDestroySpeed(mc.level, support) >= 0
+				&& (!passable(catcher) || !passable(support.below()));
+		List<BlockPos> path = ok ? digPathTo(p.blockPosition(), stand) : null;
+		if (path == null) {
+			EndBotClient.LOG.info("End Bot: no way to the dragon head at {}, leaving it", head.toShortString());
+			return s;
+		}
+		BlockPos h = head;
+		int before = Inv.count(p, Inv.DRAGON_HEAD);
+		boolean[] abort = {false};
+		s.add(say("getting the dragon head"));
+		s.add(followPath(path, abort));
+		// a 3x3 floor under the head: the drop pops out sideways and a single block often misses it
+		Direction side = out.getClockWise();
+		List<BlockPos> floor = new ArrayList<>();
+		for (int f = -1; f <= 1; f++) {
+			for (int w = -1; w <= 1; w++) floor.add(catcher.relative(out, f).relative(side, w));
+		}
+		floor.sort(Comparator.comparingInt(b -> b.distManhattan(catcher)));
+		// planks rather than whole logs (a log makes 4): logs are what chests get made from
+		s.add(guarded(abort, () -> {
+			int junk = Inv.count(mc.player, PLACEABLE.and(Inv.LOG.or(Inv.PLANKS).negate()));
+			List<Step> make = junk >= 8 || Inv.count(mc.player, Inv.LOG) == 0 ? List.of() : planks(8 - junk);
+			script.removeFirst();
+			for (int i = make.size() - 1; i >= 0; i--) script.addFirst(make.get(i));
+			return false;
+		}));
+		s.add(guarded(abort, new Timed("putting blocks under the dragon head", 160) {
+			@Override
+			boolean run() {
+				LocalPlayer p = mc.player;
+				if (t % 4 != 1) return false;
+				for (BlockPos b : floor) {
+					if (!passable(b)) continue;
+					for (Direction d : new Direction[] {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
+						BlockPos against = b.relative(d);
+						if (passable(against)) continue;
+						if (!Inv.hold(mc, PLACEABLE.and(Inv.LOG.or(Inv.PLANKS).negate()), TOOL_HOTBAR) && !Inv.hold(mc, Inv.PLANKS, TOOL_HOTBAR)
+								&& !Inv.hold(mc, PLACEABLE, TOOL_HOTBAR)) {
+							if (passable(catcher)) abort[0] = true;
+							return true;
+						}
+						Direction face = d.getOpposite();
+						Vec3 hit = Vec3.atCenterOf(against).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
+						lookAt(p, hit);
+						mc.gameMode.useItemOn(p, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, against, false));
+						Compat.swing(p);
+						return false;
+					}
+				}
+				return floor.stream().noneMatch(Bot.this::passable) || t > 120 && !passable(catcher);
+			}
+		}));
+		s.add(guarded(abort, mine(support)));
+		s.add(guarded(abort, mine(h)));
+		s.add(guarded(abort, sneakTo(h, Inv.DRAGON_HEAD, () -> Inv.count(mc.player, Inv.DRAGON_HEAD) > before)));
+		s.add(guarded(abort, sneakTo(stand, null, () -> false)));
+		s.add(once(() -> {
+			releaseKeys();
+			if (Inv.count(mc.player, Inv.DRAGON_HEAD) > before) status = "got the dragon head";
+		}));
+		s.add(soft(followPath(null, deck, new boolean[] {false})));
+		return s;
+	}
+
+	/** Blocks to build with: junk blocks first (purpur, end stone), never containers or anything kept. */
+	private final Predicate<ItemStack> PLACEABLE = st -> st.getItem() instanceof net.minecraft.world.item.BlockItem bi
+			&& !(bi.getBlock() instanceof net.minecraft.world.level.block.EntityBlock) && !st.is(net.minecraft.world.item.Items.DRAGON_HEAD)
+			&& !Inv.TABLE.test(st) && !Inv.BOX.test(st) && !Inv.CHEST.test(st) && !Inv.ENDER_CHEST.test(st)
+			&& !bi.getBlock().defaultBlockState().getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty();
+
+	/** A step whose failure only gets logged (the next steps cope from wherever the bot is). */
+	private Step soft(Step step) {
+		return () -> {
+			try {
+				return step.tick();
+			} catch (Fail f) {
+				EndBotClient.LOG.info("End Bot: {} at {}", f.getMessage(), mc.player.blockPosition().toShortString());
+				releaseKeys();
+				return true;
+			}
+		};
+	}
+
+	private Step guarded(boolean[] abort, Step step) {
+		return () -> abort[0] || step.tick();
+	}
+
+	/** Breaks a block with the pickaxe (by hand if there's none). */
+	private Step mine(BlockPos pos) {
+		return new Timed("breaking a block", 300) {
+			@Override
+			boolean run() {
+				LocalPlayer p = mc.player;
+				if (passable(pos)) {
+					mc.gameMode.stopDestroyBlock();
+					return true;
+				}
+				if (!Inv.hold(mc, Inv.PICKAXE, TOOL_HOTBAR)) Inv.holdHarmless(mc);
+				lookAt(p, Vec3.atCenterOf(pos));
+				mc.gameMode.continueDestroyBlock(pos, Direction.UP);
+				Compat.swing(p);
+				return false;
+			}
+		};
+	}
+
+	/** Sneaks (so it can't step off an edge) to the middle of a cell; done there, or early when {@code done}. */
+	private Step sneakTo(BlockPos cell, Predicate<ItemStack> chase, java.util.function.BooleanSupplier done) {
+		Vec3 to = Vec3.atBottomCenterOf(cell);
+		return new Timed("sneaking", 160) {
+			@Override
+			boolean run() {
+				LocalPlayer p = mc.player;
+				mc.options.keyShift.setDown(true);
+				if (done.getAsBoolean()) {
+					releaseKeys();
+					return true;
+				}
+				Vec3 c = to;
+				ItemEntity drop = chase == null ? null : nearestItem(chase, 4);
+				if (drop != null) c = drop.position();
+				double dh = horizontal(p.position(), c);
+				if (dh < 0.5) {
+					mc.options.keyUp.setDown(false);
+					Vec3 v = p.getDeltaMovement();
+					p.setDeltaMovement((c.x - p.getX()) * 0.3, v.y, (c.z - p.getZ()) * 0.3);
+					if (dh < 0.15 && t > 40) {
+						releaseKeys();
+						return true;
+					}
+					return false;
+				}
+				look(p, yawTo(p.position(), c), 30);
+				mc.options.keyUp.setDown(true);
+				return false;
+			}
+		};
+	}
+
+	private Step followPath(List<BlockPos> path, boolean[] abort) {
+		return followPath(path, null, abort);
+	}
+
+	/** Something in the way that can be mined out of a path: not bedrock-like, not a chest or other block entity. */
+	private boolean diggable(BlockPos pos) {
+		if (passable(pos)) return true;
+		BlockState st = mc.level.getBlockState(pos);
+		return st.getDestroySpeed(mc.level, pos) >= 0 && st.getDestroySpeed(mc.level, pos) < 20 && mc.level.getBlockEntity(pos) == null
+				&& st.getFluidState().isEmpty();
+	}
+
+	private int digCost(BlockPos pos) {
+		return passable(pos) ? 0 : 6;
+	}
+
+	/**
+	 * Cheapest walk from start to goal where blocks in the way may be mined (end rods, a purpur block
+	 * on a narrow deck): each block to mine costs as much as six steps. Steps up 1 or down 1.
+	 */
+	private List<BlockPos> digPathTo(BlockPos start, BlockPos goal) {
+		Map<BlockPos, BlockPos> from = new HashMap<>();
+		Map<BlockPos, Integer> cost = new HashMap<>();
+		java.util.PriorityQueue<BlockPos> open = new java.util.PriorityQueue<>(Comparator.comparingInt(c -> cost.get(c) + c.distManhattan(goal)));
+		cost.put(start, 0);
+		open.add(start);
+		while (!open.isEmpty() && cost.size() < 20000) {
+			BlockPos c = open.poll();
+			if (c.equals(goal)) {
+				List<BlockPos> path = new ArrayList<>();
+				for (BlockPos at = c; !at.equals(start); at = from.get(at)) path.add(0, at);
+				return path;
+			}
+			for (Direction d : Direction.Plane.HORIZONTAL) {
+				for (int dy = -1; dy <= 1; dy++) {
+					BlockPos n = c.relative(d).above(dy);
+					if (Math.abs(n.getX() - start.getX()) > 32 || Math.abs(n.getZ() - start.getZ()) > 32 || Math.abs(n.getY() - start.getY()) > 12) continue;
+					BlockPos floor = n.below();
+					if (mc.level.getBlockState(floor).getCollisionShape(mc.level, floor).isEmpty()) continue;
+					if (!diggable(n) || !diggable(n.above())) continue;
+					int step = 1 + digCost(n) + digCost(n.above());
+					if (dy == 1) {
+						if (!diggable(c.above(2))) continue;
+						step += digCost(c.above(2));
+					}
+					if (dy == -1) {
+						if (!diggable(n.above(2))) continue;
+						step += digCost(n.above(2));
+					}
+					int nc = cost.get(c) + step;
+					Integer old = cost.get(n);
+					if (old != null && old <= nc) continue;
+					cost.put(n, nc);
+					from.put(n, c);
+					open.add(n);
+				}
+			}
+		}
+		return null;
+	}
+
+	/** Walks a path from {@link #pathTo} (planned on the first tick toward {@code goal} if {@code path} is null). */
+	private Step followPath(List<BlockPos> given, BlockPos goal, boolean[] abort) {
+		List<BlockPos>[] path = new List[] {given};
+		int[] i = {0}, stuck = {0};
+		return new Timed("walking a path", 900) {
+			@Override
+			boolean run() {
+				LocalPlayer p = mc.player;
+				if (path[0] == null) {
+					path[0] = digPathTo(p.blockPosition(), goal);
+					if (path[0] == null) {
+						// no walkable way: fall back to walking straight there
+						path[0] = new ArrayList<>(List.of(goal));
+					}
+				}
+				if (i[0] >= path[0].size()) {
+					releaseKeys();
+					return true;
+				}
+				BlockPos cell = path[0].get(i[0]);
+				Vec3 c = Vec3.atBottomCenterOf(cell);
+				boolean last = i[0] == path[0].size() - 1;
+				double dh = horizontal(p.position(), c);
+				if (dh < (last ? 0.15 : 0.35) && Math.abs(p.getY() - cell.getY()) < 0.6 && p.onGround()) {
+					i[0]++;
+					stuck[0] = 0;
+					return false;
+				}
+				if (p.onGround()) {
+					// mine whatever is in the way of the next step (planned by digPathTo)
+					BlockPos here = p.blockPosition();
+					for (BlockPos b : new BlockPos[] {here.above(2), cell.above(2), cell.above(), cell}) {
+						boolean needed = b.equals(cell) || b.equals(cell.above())
+								|| b.equals(here.above(2)) && cell.getY() > here.getY()
+								|| b.equals(cell.above(2)) && cell.getY() < here.getY();
+						if (!needed || passable(b)) continue;
+						if (!diggable(b)) break;
+						mc.options.keyUp.setDown(false);
+						if (!Inv.hold(mc, Inv.PICKAXE, TOOL_HOTBAR)) Inv.holdHarmless(mc);
+						lookAt(p, Vec3.atCenterOf(b));
+						mc.gameMode.continueDestroyBlock(b, Direction.UP);
+						Compat.swing(p);
+						stuck[0] = 0;
+						return false;
+					}
+				}
+				if (++stuck[0] > 100) {
+					releaseKeys();
+					abort[0] = true;
+					return true;
+				}
+				if (last && dh < 0.6) {
+					mc.options.keyUp.setDown(false);
+					Vec3 v = p.getDeltaMovement();
+					p.setDeltaMovement((c.x - p.getX()) * 0.35, v.y, (c.z - p.getZ()) * 0.35);
+					return false;
+				}
+				look(p, yawTo(p.position(), c), 15);
+				mc.options.keyUp.setDown(true);
+				// sneak unless stepping down on purpose: a ship deck is narrow and the void is below
+				mc.options.keyShift.setDown(cell.getY() >= p.getBlockY());
+				if (p.onGround() && (cell.getY() > p.getBlockY() || p.horizontalCollision)) p.jumpFromGround();
+				return false;
+			}
+		};
+	}
+
 	private Step walkTo(BlockPos cell, int limit) {
 		Vec3 c = Vec3.atBottomCenterOf(cell);
 		return new Timed("walking", limit) {
@@ -1140,11 +1437,18 @@ final class Bot {
 				double dh = horizontal(p.position(), c);
 				if (p.getY() < cell.getY() - 2.5) throw new Fail("fell off");
 				if (dh < 0.6) {
+					mc.options.keyUp.setDown(false);
+					mc.options.keyShift.setDown(true);
 					Vec3 v = p.getDeltaMovement();
 					p.setDeltaMovement((c.x - p.getX()) * 0.35, v.y, (c.z - p.getZ()) * 0.35);
-					return dh < 0.15 && p.onGround();
+					if (dh < 0.15 && p.onGround()) {
+						releaseKeys();
+						return true;
+					}
+					return false;
 				}
 				look(p, yawTo(p.position(), c), 10);
+				mc.options.keyShift.setDown(false);
 				mc.options.keyUp.setDown(true);
 				if (p.horizontalCollision && p.onGround()) p.jumpFromGround();
 				return false;
@@ -1588,7 +1892,7 @@ final class Bot {
 		if (EndBotClient.startItems.contains(s.getItem())) return true;
 		// never throw gear: armor, tools, weapons, shields, anything enchanted or wearable, totems
 		if (s.isDamageableItem() || s.isEnchanted() || s.has(net.minecraft.core.component.DataComponents.EQUIPPABLE)
-				|| s.is(net.minecraft.world.item.Items.TOTEM_OF_UNDYING)) return true;
+				|| s.is(net.minecraft.world.item.Items.TOTEM_OF_UNDYING) || s.is(net.minecraft.world.item.Items.DRAGON_HEAD)) return true;
 		return Inv.ELYTRA.test(s) || Inv.ROCKET.test(s) || Inv.FOOD.test(s) || Inv.LOG.test(s) || Inv.PLANKS.test(s)
 				|| Inv.STICK.test(s) || Inv.SHELL.test(s) || Inv.CHEST.test(s) || Inv.TABLE.test(s) || Inv.ENDER_CHEST.test(s)
 				|| Inv.PICKAXE.test(s) || Inv.SWORD.test(s) || Inv.BOX.test(s) || s.has(net.minecraft.core.component.DataComponents.CUSTOM_NAME);
@@ -1600,6 +1904,7 @@ final class Bot {
 		mc.options.keyUp.setDown(false);
 		mc.options.keyJump.setDown(false);
 		mc.options.keyUse.setDown(false);
+		mc.options.keyShift.setDown(false);
 	}
 
 	private static double clamp(double v, double lo, double hi) {
